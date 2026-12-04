@@ -5,7 +5,10 @@ inline Gerrit review comments on the changes that added the flagged lines.
 Default is a dry run: it writes a report and the JSON that
 `gc review --post-comments` takes, one review per change, and posts
 nothing.  --post CHANGE posts the review for that one change only (repeat
-it for each change that is approved).
+it for each change that is approved).  Only the "[Coverity] CID ..." text
+is posted; the report's security marks stay local.  A change with findings
+marked possibly security relevant is not posted unless --allow-security
+CHANGE is also given.
 
 It needs gerrit_cli, so run it with this repo's virtualenv python:
   .venv/bin/python scripts/coverity2gerrit.py ...
@@ -448,6 +451,10 @@ def main():
     ap.add_argument("--post", action="append", type=int, default=[],
                     metavar="CHANGE",
                     help="post the review for this change (needs approval)")
+    ap.add_argument("--allow-security", action="append", type=int,
+                    default=[], metavar="CHANGE",
+                    help="allow --post for a change whose findings the "
+                    "report marks as possibly security relevant")
     args = ap.parse_args()
 
     if not args.no_fetch:
@@ -480,8 +487,23 @@ def main():
             if num not in reviews:
                 sys.exit(f"{num}: no review built for this change")
             r = reviews[num]
-            res = reviewer.post_review(num, comments=review_json(r)
-                                       ["comments"], revision=str(r["ps"]),
+            sec = {s for cids in r["items"].values() for e in cids.values()
+                   for ev in e["events"] for s in ev["sec"]}
+            if sec and num not in args.allow_security:
+                print(f"{num}: not posted, possibly security relevant "
+                      f"({'; '.join(sorted(sec))}); add --allow-security "
+                      f"{num} once that is decided")
+                continue
+            comments = review_json(r)["comments"]
+            # Only the Coverity text goes to Gerrit: never the report's
+            # notes or security assessment.
+            bad = [c for c in comments if not c["message"].startswith(PREFIX)
+                   or re.search(r"security", c["message"], re.I)]
+            if bad:
+                sys.exit(f"{num}: refusing to post, comment text is not "
+                         f"plain Coverity output: {bad[0]['message'][:80]}")
+            res = reviewer.post_review(num, comments=comments,
+                                       revision=str(r["ps"]),
                                        tag=TAG)
             print(f"posted {num} PS{r['ps']}: "
                   f"{res.comments_posted if res.success else res.error}")
