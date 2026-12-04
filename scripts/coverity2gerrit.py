@@ -6,7 +6,9 @@ Default is a dry run: it writes a report and the JSON that
 `gc review --post-comments` takes, one review per change, and posts
 nothing.  --post CHANGE posts the review for that one change only (repeat
 it for each change that is approved).  Only the "[Coverity] CID ..." text
-is posted; the report's security marks stay local.  A change with findings
+is posted, with checker names and wording that point at security made
+neutral (TAINTED_SCALAR becomes UNCHECKED_VALUE); the report's security
+marks stay local.  A change with findings
 marked possibly security relevant is not posted unless --allow-security
 CHANGE is also given.
 
@@ -368,11 +370,37 @@ def build(args):
     return events, reviews, meta, unmapped
 
 
+# Posted comments are public.  Checker names and wording that point at
+# a security problem are replaced with neutral ones, so the author is
+# told what to fix without the comment flagging an exploit.
+POSTED_CHECKER = {
+    "TAINTED_SCALAR": "UNCHECKED_VALUE",
+    "TAINTED_STRING": "UNCHECKED_STRING",
+    "USER_POINTER": "UNCHECKED_POINTER",
+}
+POSTED_WORDING = [
+    (r"\btainted expression\b", "unchecked value"),
+    (r"\btainted string\b", "unchecked string"),
+    (r"\btainted\b", "unchecked"),
+    (r"\buntrusted\b", "unchecked"),
+]
+UNPOSTABLE = re.compile(r"taint|untrust|secur|exploit|attack|vulnerab",
+                        re.I)
+
+
+def posted_message(msg):
+    for pat, rep in POSTED_WORDING:
+        msg = re.sub(pat, rep, msg, flags=re.I)
+    return msg
+
+
 def comment_text(cid, e):
-    head = f"{PREFIX} CID {cid} ({e['checker']}):"
-    if len(e["msgs"]) == 1:
-        return f"{head} {e['msgs'][0]}"
-    return head + "\n" + "\n".join(f"- {m}" for m in e["msgs"])
+    checker = POSTED_CHECKER.get(e["checker"], e["checker"])
+    msgs = [posted_message(m) for m in e["msgs"]]
+    head = f"{PREFIX} CID {cid} ({checker}):"
+    if len(msgs) == 1:
+        return f"{head} {msgs[0]}"
+    return head + "\n" + "\n".join(f"- {m}" for m in msgs)
 
 
 def review_json(r):
@@ -498,7 +526,7 @@ def main():
             # Only the Coverity text goes to Gerrit: never the report's
             # notes or security assessment.
             bad = [c for c in comments if not c["message"].startswith(PREFIX)
-                   or re.search(r"security", c["message"], re.I)]
+                   or UNPOSTABLE.search(c["message"])]
             if bad:
                 sys.exit(f"{num}: refusing to post, comment text is not "
                          f"plain Coverity output: {bad[0]['message'][:80]}")
