@@ -8,7 +8,8 @@ nothing.  --post CHANGE posts the review for that one change only (repeat
 it for each change that is approved).  Only the "[Coverity] CID ..." text
 is posted, with checker names and wording that point at security made
 neutral (TAINTED_SCALAR becomes UNCHECKED_VALUE); the report's security
-marks stay local.  A change with findings
+marks stay local.  On a change that has not landed, each comment also
+says not to change the patch for it while it is in master-next.  A change with findings
 marked possibly security relevant is not posted unless --allow-security
 CHANGE is also given.
 
@@ -353,8 +354,9 @@ def build(args):
     for ev in events:
         if not ev.get("change"):
             continue
-        r = reviews.setdefault(ev["change"], {"ps": ev["ps"],
-                                              "items": OrderedDict()})
+        r = reviews.setdefault(ev["change"], {
+            "ps": ev["ps"], "items": OrderedDict(),
+            "merged": meta[ev["change"]]["status"] == "MERGED"})
         if r["ps"] != ev["ps"]:
             ev["why"] = (f"needs PS{ev['ps']} but review is on "
                          f"PS{r['ps']}")
@@ -403,12 +405,25 @@ def comment_text(cid, e):
     return head + "\n" + "\n".join(f"- {m}" for m in msgs)
 
 
+# Added to each comment on a change that has not landed: a change in
+# master-next is rebuilt and retested if it is refreshed, so the fix
+# should not go into it unless it has to be refreshed anyway.
+MASTER_NEXT_NOTE = (
+    "Do not modify this patch to fix this issue if it is in master-next. "
+    "It can be fixed in a follow-on patch, or in this patch if it is "
+    "removed from master-next and needs to be updated for some other "
+    "reason.")
+
+
 def review_json(r):
     comments = []
     for (path, line), cids in r["items"].items():
         for cid, e in cids.items():
+            msg = comment_text(cid, e)
+            if not r.get("merged"):
+                msg += "\n\n" + MASTER_NEXT_NOTE
             comments.append({"path": path, "line": line,
-                             "message": comment_text(cid, e),
+                             "message": msg,
                              "unresolved": True})
     return {"tag": TAG, "comments": comments}
 
@@ -443,6 +458,8 @@ def report(events, reviews, meta, unmapped):
             out.append("   OLD CODE: blamed commit dated "
                        + time.strftime("%Y-%m-%d", time.localtime(d))
                        + "; the flagged line predates this scan")
+        if not r.get("merged"):
+            out.append("   each comment ends with the master-next note")
         sec = sorted({s for ev in evs for s in ev["sec"]})
         if sec:
             out.append("   !! POSSIBLY SECURITY-RELEVANT, decide before "
